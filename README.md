@@ -7,10 +7,12 @@ One command-line tool for Chromium profiles, Vaultwarden-backed sign-in, and fil
 Requires Node.js 22+ on macOS or Linux. From this checkout:
 
     npm ci && npm install -g .
-    abww setup --server https://vault.example.com
+    abww setup
     abww profile add work
 
-Setup prepares Chrome for Testing. To use an installed Chromium-based browser instead, pass its absolute executable path with `--chromium`. If Vaultwarden uses a private CA, pass its PEM file with `--ca`. To mask known vault usernames, item IDs, and item names in page text, add `--mask-identities`. Include additional site-specific identifiers with `--mask <value>` on the binding. Password masking is always enabled.
+Run setup **once in your own terminal**, not as an agent tool. It asks for your Vaultwarden HTTPS URL, browser, optional CA certificate, and identity masking preference, then opens the bundled Bitwarden login or unlock prompt. Press Enter to accept a displayed default. By default abww prepares Chrome for Testing; you can enter the absolute path of an installed Chromium-based browser instead. See `abww setup --help` to prefill advanced options.
+
+abww saves the resulting session key in macOS Keychain or the Linux desktop Secret Service, not in its configuration or shell environment. It does not save the master password. If Vaultwarden invalidates the login, run `abww setup --login` to sign in again. Password masking is always enabled. You can register additional site-specific identifiers to mask with `--mask <value>` on the binding.
 
 In your existing Vaultwarden vault, make sure the login item contains the site's HTTPS URI. Bind its UUID to a profile and specify the distinct, same-origin page that the site opens after sign-in:
 
@@ -19,12 +21,6 @@ In your existing Vaultwarden vault, make sure the login item contains the site's
       --success-url https://app.example.com/dashboard
 
 Use `--success-selector <selector>` to additionally require a login-only element to be visible. Use separate profiles for separate identities on the same site. Profiles store browser state locally under `~/.abww/profiles`; cookies and localStorage survive a browser restart according to the site's own expiry rules. Use `abww profile add work --allow https://docs.example.com` to register additional navigation origins. Bindings can be listed or removed with `abww account list` and `abww account unbind portal`.
-
-Authorize the vault **once in your own terminal**, not as an agent tool:
-
-    abww vault authorize
-
-The bundled Bitwarden client prompts for Vaultwarden login or unlock. abww saves the resulting session key in macOS Keychain or the Linux desktop Secret Service, not in its configuration or shell environment. It does not save the master password. If Vaultwarden invalidates the login, run `abww vault authorize --login` to sign in again.
 
 There is no service to start manually. The first browser command launches the local worker in the background, and later commands reuse it. `abww stop` stops the worker without removing authorization. `abww vault revoke` removes the saved key, locks the vault and stops the worker; it does not clear website sessions. `abww serve` runs the worker in the foreground for troubleshooting. On machines without an available OS credential store, `abww serve --temporary` is an optional foreground session that unlocks interactively and does not save the key.
 

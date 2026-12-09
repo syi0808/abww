@@ -1,22 +1,19 @@
 #!/usr/bin/env node
-import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import {
-  SafeError, findNamed, httpsUrl, localFile, pageKey, readConfig, slug, writeConfig,
+  SafeError, findNamed, httpsUrl, pageKey, readConfig, slug, writeConfig,
 } from '../src/config.js';
 import { runBrowserCli } from '../src/cli.js';
-import { bundledBin, execute } from '../src/process.js';
+import { setup } from '../src/setup.js';
 import { openVault, vaultItemId } from '../src/vault.js';
 import { serve } from '../src/worker.js';
 import { stopWorker } from '../src/worker-client.js';
 
 const help = 'abww — Agent Browser with Warden\n\n' +
-  '  abww setup --server <Vaultwarden HTTPS URL> [--chromium <absolute path>] [--ca <PEM>] [--mask-identities]\n' +
+  '  abww setup [--login]             Configure and authorize Vaultwarden interactively\n' +
   '  abww profile add <profile> [--allow <HTTPS origin> ...]\n' +
   '  abww account bind <alias> --profile <profile> --item <UUID> --login-url <url> --success-url <url>\n' +
   '  abww profile list | abww account list | abww account unbind <alias>\n' +
-  '  abww vault authorize [--login]  Authorize once in your own terminal\n' +
   '  abww vault revoke               Remove the saved authorization and lock the vault\n' +
   '  abww stop                       Stop the background worker without revoking authorization\n' +
   '  abww serve [--temporary]         Run in the foreground (optional)\n' +
@@ -32,40 +29,6 @@ function flags(args, options) {
 
 function just(args, length) {
   if (args.length !== length) throw new SafeError('Invalid arguments. Run abww --help.');
-}
-
-async function setup(args) {
-  const { values, positionals } = flags(args, {
-    server: { type: 'string' }, chromium: { type: 'string' }, ca: { type: 'string' },
-    'mask-identities': { type: 'boolean' },
-  });
-  just(positionals, 0);
-  const url = httpsUrl(values.server);
-  if (url.search || url.hash) throw new SafeError('Provide the Vaultwarden base URL.');
-  const server = url.href.replace(/\/$/, '');
-  let config;
-  try {
-    config = await readConfig();
-  } catch (error) {
-    if (error.message !== 'Run abww setup first.') throw error;
-    config = { profiles: {}, accounts: {} };
-  }
-  config.server = server;
-  config.maskIdentities = values['mask-identities'] ?? config.maskIdentities ?? false;
-  if (values.ca) {
-    config.ca = localFile(values.ca);
-    await access(config.ca, constants.R_OK);
-  }
-  if (values.chromium) {
-    config.chromium = localFile(values.chromium);
-    await access(config.chromium, constants.X_OK);
-  }
-  if (!config.chromium) {
-    console.error('Preparing the bundled Chromium runtime (Chrome for Testing)…');
-    await execute(await bundledBin('agent-browser'), ['install'], { human: true, timeout: 300_000 });
-  }
-  await writeConfig(config);
-  console.log('abww is configured. Run abww vault authorize once in your own terminal.');
 }
 
 async function profileCommand(args) {
@@ -134,18 +97,6 @@ async function accountCommand(args) {
 }
 
 async function vaultCommand([action, ...args]) {
-  if (action === 'authorize') {
-    const { values, positionals } = flags(args, { login: { type: 'boolean' } });
-    just(positionals, 0);
-    if (!process.stdin.isTTY || !process.stderr.isTTY) {
-      throw new SafeError('Run abww vault authorize in your own terminal.');
-    }
-    const vault = await openVault(await readConfig());
-    await stopWorker();
-    await vault.authorize({ login: values.login });
-    console.log('Vault authorized. Browser commands now start the worker automatically.');
-    return;
-  }
   if (action === 'revoke') {
     just(args, 0);
     const vault = await openVault(await readConfig());
@@ -157,7 +108,7 @@ async function vaultCommand([action, ...args]) {
     console.log('Saved vault authorization removed. Website sessions were not cleared.');
     return;
   }
-  throw new SafeError('Use abww vault authorize or abww vault revoke.');
+  throw new SafeError('Use abww setup to authorize or abww vault revoke to remove authorization.');
 }
 
 async function main([action, ...args]) {

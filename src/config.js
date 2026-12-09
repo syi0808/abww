@@ -18,12 +18,15 @@ export async function privateDir(path) {
   }
 }
 
-export async function readConfig() {
+export async function readConfig({ optional = false } = {}) {
   await privateDir(home);
   try {
     return JSON.parse(await readFile(join(home, 'config.json'), 'utf8'));
   } catch (error) {
-    if (error.code === 'ENOENT') throw new SafeError('Run abww setup first.');
+    if (error.code === 'ENOENT') {
+      if (optional) return null;
+      throw new SafeError('Run abww setup first.');
+    }
     throw error;
   }
 }

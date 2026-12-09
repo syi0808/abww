@@ -11,7 +11,7 @@ export function vaultItemId(value) {
   return value.toLowerCase();
 }
 
-const authorizationNeeded = 'Vault authorization is missing or expired. Run abww vault authorize in your terminal.';
+const authorizationNeeded = 'Vault authorization is missing or expired. Run abww setup in your terminal.';
 
 function sessionStore(appData) {
   const key = createHash('sha256').update(appData).digest('hex');
@@ -65,7 +65,7 @@ export function makeVault(server, call, store, isTerminal) {
   }
 
   async function authorize({ login = false } = {}) {
-    if (!isTerminal()) throw new SafeError('Run abww vault authorize interactively in your own terminal.');
+    if (!isTerminal()) throw new SafeError('Run abww setup interactively in your own terminal.');
     if (login) {
       await store.remove();
       if ((await status()).status !== 'unauthenticated') await call(['logout']);
