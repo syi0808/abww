@@ -1,50 +1,52 @@
 # abww — Agent Browser with Warden
 
-One command-line tool for Chromium profiles, Vaultwarden-backed sign-in, and filtered browser tools for agents. It installs pinned copies of Bitwarden Password Manager CLI and agent-browser as dependencies; neither needs a separate global installation.
+abww is a [Bun](https://bun.com/) CLI for browser agents that need to sign in to websites. It wraps [agent-browser](https://github.com/vercel-labs/agent-browser) with persistent Chromium profiles and uses logins from your self-hosted [Vaultwarden](https://github.com/dani-garcia/vaultwarden). A local worker submits passwords and returns filtered browser output to the agent.
 
-## Set up
+## Quick start
 
-Requires [Bun](https://bun.com/docs/installation) 1.4.5 or newer on macOS or Linux. From this checkout:
+### Install and authorize
 
+On macOS or Linux with Bun 1.4.5 or newer:
+
+    git clone https://github.com/syi0808/abww.git
+    cd abww
     bun install --frozen-lockfile
     bun link
     abww setup
+
+Run setup yourself in a terminal. It prompts for the Vaultwarden HTTPS URL, browser, optional private CA, and identity masking preference, then signs in to or unlocks your vault. Press Enter to accept a displayed default. No separate installation of agent-browser or the Bitwarden CLI is needed. Setup prepares Chrome for Testing by default; you can also give it the executable path of an installed Chromium-based browser.
+
+### Bind a login to a profile
+
     abww profile add work
-
-When upgrading from an older Node.js checkout, run `abww stop` once if its worker is still running. The next browser command starts a Bun worker without clearing vault authorization or browser profiles.
-
-Run setup **once in your own terminal**, not as an agent tool. It asks for your Vaultwarden HTTPS URL, browser, optional CA certificate, and identity masking preference, then opens the bundled Bitwarden login or unlock prompt. Press Enter to accept a displayed default. By default abww prepares Chrome for Testing; you can enter the absolute path of an installed Chromium-based browser instead. See `abww setup --help` to prefill advanced options.
-
-abww saves the resulting session key in macOS Keychain or the Linux desktop Secret Service, not in its configuration or shell environment. It does not save the master password. If Vaultwarden invalidates the login, run `abww setup --login` to sign in again. Password masking is always enabled. You can register additional site-specific identifiers to mask with `--mask <value>` on the binding.
-
-In your existing Vaultwarden vault, make sure the login item contains the site's HTTPS URI. Bind its UUID to a profile and specify the distinct, same-origin page that the site opens after sign-in:
-
     abww account bind portal --profile work --item 12345678-1234-1234-1234-1234567890ab \
       --login-url https://app.example.com/sign-in \
       --success-url https://app.example.com/dashboard
 
-Use `--success-selector <selector>` to additionally require a login-only element to be visible. Use separate profiles for separate identities on the same site. Profiles store browser state locally under `~/.abww/profiles`; cookies and localStorage survive a browser restart according to the site's own expiry rules. Use `abww profile add work --allow https://docs.example.com` to register additional navigation origins. Bindings can be listed or removed with `abww account list` and `abww account unbind portal`.
+Replace the example UUID with the Vaultwarden login item's ID. The item must include an HTTPS URI on the login origin, and the success URL must be a different path on that same origin. Add `--success-selector` to require an element visible only after sign-in. Use a separate profile for each identity on the same site.
 
-There is no service to start manually. The first browser command launches the local worker in the background, and later commands reuse it. `abww stop` stops the worker without removing authorization. `abww vault revoke` removes the saved key, locks the vault and stops the worker; it does not clear website sessions. `abww serve` runs the worker in the foreground for troubleshooting. On machines without an available OS credential store, `abww serve --temporary` is an optional foreground session that unlocks interactively and does not save the key.
-
-## Give the agent browser access
-
-Use the CLI in the same style as agent-browser. The browser commands are a filtered subset; abww does not forward arbitrary agent-browser commands or flags.
+### Give the agent browser commands
 
     abww --profile work open https://app.example.com/dashboard
     abww --profile work snapshot -i
     abww --profile work click @e3
     abww --profile work get text main --json
-    abww --profile work close
 
-If `open` lands on a single registered login page on the requested origin, abww signs in and resumes the requested page once. Use `abww --profile work auth login portal` to choose a binding explicitly. Pass a registered profile name with `--profile`, or register a profile named `default` to omit the flag. `click`, `fill`, and `get text` accept a CSS selector or a snapshot reference. Keep `setup`, `profile`, `account`, `vault`, `serve`, and `stop` as operator commands.
+The first browser command starts the local worker in the background. If navigation redirects to a uniquely registered sign-in page on the requested origin, abww signs in and resumes navigation once. Use `abww --profile work auth login portal` to choose a binding explicitly. `click`, `fill`, and `get text` accept CSS selectors or references from `snapshot`.
 
-## What the boundary protects
+abww exposes a subset of the agent-browser CLI, not arbitrary commands or flags. Allow the agent to run browser commands only; keep `setup`, `profile`, `account`, `vault`, `serve`, and `stop` as operator commands. Run `abww --help` for the supported syntax.
 
-- Only registered bindings can supply a password. The trusted worker validates the vault URI and login page, then grants the private credential plugin a one-use lookup. It checks the configured post-login path rather than treating form submission as success.
-- Agent tools do not expose raw agent-browser output, arbitrary JavaScript, screenshots, network capture, cookies, saved state, or storage. Reads return text filtered in the worker. Known passwords and common escaped/URL-encoded forms are always redacted; optional identity masking is limited to known vault values, not arbitrary PII detection.
-- Allow the agent to invoke only the supported abww browser commands. Run the worker where the agent cannot directly reach its process, debugging endpoint, or files. The CLI is not a sandbox for a process with unrestricted shell access under the worker's OS identity. The worker and browser remain trusted, as does the registered login site. Output filtering cannot guarantee removal if a site deliberately transforms a secret into an unknown representation.
-- v1 supports a single same-origin HTTPS POST login form and a distinct authenticated landing path. If necessary, set `--username-selector`, `--password-selector`, or `--submit-selector` on the binding. Multi-step logins, third-party SSO, site MFA, and cross-origin credential forms are not supported. Navigation checks restrict what the agent can open or observe; they are not a browser network firewall.
+## Supported sign-in flows
+
+The current version supports a single same-origin HTTPS POST form and a distinct authenticated landing path. Login flows that stay at the same path, use third-party SSO, require multiple steps or site MFA, or submit to another origin are not supported. Configure `--username-selector`, `--password-selector`, and `--submit-selector` if the default selectors do not match the form.
+
+## Local state and authorization
+
+- **Vault authorization:** abww keeps the session key in macOS Keychain or the Linux desktop Secret Service. It does not save the master password. If access expires, rerun `abww setup`; use `abww setup --login` to sign in again.
+- **Browser profiles:** Cookies and local storage stay in the profile under `~/.abww/profiles` by default and can survive a restart, subject to site expiry. Use `abww profile add work --allow https://docs.example.com` to allow another navigation origin. To inspect or remove login bindings, use `abww account list` or `abww account unbind portal`.
+- **Worker controls:** `abww stop` stops the worker without revoking vault access. `abww vault revoke` removes the saved authorization and stops the worker without clearing website sessions. For troubleshooting, use `abww serve` to run in the foreground, or `abww serve --temporary` to unlock without saving the session key if the OS credential store is unavailable.
+
+**Security boundary:** The worker validates the registered vault URI and login page before providing credentials for one login. Agent commands do not expose arbitrary JavaScript, screenshots, network captures, raw cookies, browser state, or storage. Page output is filtered for known passwords and common escaped forms; identity masking is optional. This is not a sandbox for an agent with unrestricted shell access under the worker's OS identity, and navigation checks are not a network firewall. Use trusted login sites: filtering cannot catch every way a site might transform a secret.
 
 ## Development
 
@@ -52,4 +54,6 @@ If `open` lands on a single registered login page on the requested origin, abww 
     bun run check
     bun test
 
-The browser test uses a local HTTPS login fixture and a synthetic vault credential. It runs against Chrome on macOS, or a path supplied via `ABWW_TEST_CHROMIUM` on another host. An actual Vaultwarden login requires your instance and credentials; the fixture does not touch them.
+The browser test uses a local HTTPS site and synthetic credentials. It runs with Chrome on macOS or with `ABWW_TEST_CHROMIUM` set to a Chromium executable. Tests do not contact your Vaultwarden.
+
+When upgrading an older Node.js checkout, run `abww stop` once if its worker is still running. Your next browser command starts a Bun worker without clearing vault authorization or browser profiles.
