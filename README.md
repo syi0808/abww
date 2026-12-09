@@ -4,11 +4,14 @@ One command-line tool for Chromium profiles, Vaultwarden-backed sign-in, and fil
 
 ## Set up
 
-Requires Node.js 22+ on macOS or Linux. From this checkout:
+Requires [Bun](https://bun.com/docs/installation) 1.4.5 or newer on macOS or Linux. From this checkout:
 
-    npm ci && npm install -g .
+    bun install --frozen-lockfile
+    bun link
     abww setup
     abww profile add work
+
+When upgrading from an older Node.js checkout, run `abww stop` once if its worker is still running. The next browser command starts a Bun worker without clearing vault authorization or browser profiles.
 
 Run setup **once in your own terminal**, not as an agent tool. It asks for your Vaultwarden HTTPS URL, browser, optional CA certificate, and identity masking preference, then opens the bundled Bitwarden login or unlock prompt. Press Enter to accept a displayed default. By default abww prepares Chrome for Testing; you can enter the absolute path of an installed Chromium-based browser instead. See `abww setup --help` to prefill advanced options.
 
@@ -45,8 +48,8 @@ If `open` lands on a single registered login page on the requested origin, abww 
 
 ## Development
 
-    npm ci
-    npm run check
-    npm test
+    bun install --frozen-lockfile
+    bun run check
+    bun test
 
 The browser test uses a local HTTPS login fixture and a synthetic vault credential. It runs against Chrome on macOS, or a path supplied via `ABWW_TEST_CHROMIUM` on another host. An actual Vaultwarden login requires your instance and credentials; the fixture does not touch them.

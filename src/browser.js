@@ -3,8 +3,8 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { SafeError, findNamed, home, httpsUrl, pageKey, privateDir } from './config.js';
-import { bundledBin, childEnv, execute } from './process.js';
+import { SafeError, findNamed, httpsUrl, pageKey, privateDir } from './config.js';
+import { bundledBin, bunOptions, childEnv, execute } from './process.js';
 
 export const selectors = {
   username: 'input[autocomplete="username"],input[type="email"],input[name="username"]',
@@ -49,20 +49,20 @@ function verifyForm({ fields, origin }) {
   );
 }
 
-export async function createBrowser(config, runtime, credentialSocket) {
+export async function createBrowser(config, runtime, credentialSocket, profilesDir) {
   const binary = await bundledBin('agent-browser');
   const jsonPath = join(runtime, 'agent-browser.json');
   await writeFile(jsonPath, JSON.stringify({
     noWebmcp: true,
     observe: false,
-    plugins: [{ name: authProvider, command: process.execPath, args: [pluginPath, credentialSocket],
+    plugins: [{ name: authProvider, command: process.execPath, args: [...bunOptions, pluginPath, credentialSocket],
       capabilities: ['credential.read'] }],
   }), { mode: 0o600 });
   const env = childEnv({ AGENT_BROWSER_SOCKET_DIR: runtime, AGENT_BROWSER_NO_WEBCMCP: '1' });
   const sessions = new Set();
 
   async function run(profile, argv) {
-    const profilePath = join(home, 'profiles', profile);
+    const profilePath = join(profilesDir, profile);
     if (!sessions.has(profile)) {
       if (argv[0] === 'close') return {};
       await privateDir(profilePath);

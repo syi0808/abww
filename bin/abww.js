@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S bun --config=/dev/null --no-env-file --no-install
 import { parseArgs } from 'node:util';
 import {
   SafeError, findNamed, httpsUrl, pageKey, readConfig, slug, writeConfig,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import { makeController, redact } from '../src/browser.js';
 
 test('secret spellings are redacted independently of the identity masking option', () => {

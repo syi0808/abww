@@ -6,8 +6,11 @@ import { isAbsolute, join, resolve } from 'node:path';
 export class SafeError extends Error {}
 
 export const home = resolve(process.env.ABWW_HOME || join(homedir(), '.abww'));
-const tag = createHash('sha256').update(home).digest('hex').slice(0, 16);
-export const socketDir = '/tmp/abww-' + tag;
+export function workerSocketDir(directory) {
+  const tag = createHash('sha256').update(resolve(directory)).digest('hex').slice(0, 16);
+  return '/tmp/abww-' + tag;
+}
+export const socketDir = workerSocketDir(home);
 export const serviceSocket = join(socketDir, 'service.sock');
 
 export async function privateDir(path) {

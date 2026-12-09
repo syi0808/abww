@@ -3,7 +3,7 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import lockfile from 'proper-lockfile';
 import { createBrowser, makeController } from './browser.js';
-import { SafeError, privateDir, readConfig, serviceSocket, socketDir } from './config.js';
+import { SafeError, home, privateDir, readConfig, serviceSocket, socketDir } from './config.js';
 import { listen } from './rpc.js';
 import { openVault } from './vault.js';
 
@@ -60,7 +60,7 @@ export async function serve({ temporary = false, background = false } = {}) {
     }
     if (!config || next.chromium !== config.chromium) {
       await browser?.closeAll();
-      browser = await createBrowser(next, runtime, credentialSocket);
+      browser = await createBrowser(next, runtime, credentialSocket, join(home, 'profiles'));
     }
     controller = makeController(next, vault, browser);
     config = next;

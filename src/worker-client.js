@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { SafeError, home, readConfig, serviceSocket } from './config.js';
-import { childEnv } from './process.js';
+import { bunOptions, childEnv } from './process.js';
 import { callSocket, WorkerUnavailable } from './rpc.js';
 
 const launcher = fileURLToPath(new URL('../bin/abww.js', import.meta.url));
@@ -14,7 +14,7 @@ async function startWorker() {
   for (const key of ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'DISPLAY']) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
-  const child = spawn(process.execPath, [launcher, '__worker'], {
+  const child = spawn(process.execPath, [...bunOptions, launcher, '__worker'], {
     detached: true, stdio: 'ignore', env,
   });
   let failed = false;

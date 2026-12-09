@@ -4,25 +4,30 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { afterAll, test } from 'bun:test';
 import { promisify } from 'node:util';
+import { createBrowser, makeController } from '../src/browser.js';
+import { privateDir, workerSocketDir } from '../src/config.js';
+import { bunOptions, childEnv } from '../src/process.js';
+import { listen } from '../src/rpc.js';
 
 const execute = promisify(execFile);
 const testChromium = process.env.ABWW_TEST_CHROMIUM ||
   (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '');
 const hasChromium = testChromium && await access(testChromium).then(() => true, () => false);
+let cleanup;
+afterAll(async () => { await cleanup?.(); });
 
-test('the abww CLI logs in privately, masks Chromium output, and preserves a session', { skip: !hasChromium }, async (t) => {
+test.skipIf(!hasChromium)('the abww CLI logs in privately, masks Chromium output, and preserves a session', async () => {
   const runtime = await mkdtemp('/tmp/abww-test-');
-  process.env.ABWW_HOME = join(runtime, 'state');
-  const { createBrowser, makeController } = await import('../src/browser.js');
-  const { privateDir, serviceSocket, socketDir, writeConfig } = await import('../src/config.js');
-  const { listen } = await import('../src/rpc.js');
+  const stateDir = join(runtime, 'state');
+  const socketDir = workerSocketDir(stateDir);
+  const serviceSocket = join(socketDir, 'service.sock');
   let page;
   let browser;
   let stopBroker;
   let stopWorker;
-  t.after(async () => {
+  cleanup = async () => {
     await stopWorker?.();
     await browser?.closeAll();
     await stopBroker?.();
@@ -32,7 +37,7 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
     }
     await rm(runtime, { force: true, recursive: true });
     await rm(socketDir, { force: true, recursive: true });
-  });
+  };
 
   const keyFile = join(runtime, 'key.pem');
   const certFile = join(runtime, 'cert.pem');
@@ -87,13 +92,15 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
     accounts: { portal: { profile: 'work', item: credential.id, loginUrl: origin + '/sign-in',
       successUrl: origin + '/dashboard', fields: { success: '#dashboard' } } },
   };
-  browser = await createBrowser(config, runtime, join(runtime, 'cred.sock'));
+  browser = await createBrowser(config, runtime, join(runtime, 'cred.sock'), join(stateDir, 'profiles'));
   const vault = { async sync() {}, async get() { return { ...credential, uris: [origin] }; } };
   const controller = makeController(config, vault, browser);
   stopBroker = await listen(join(runtime, 'cred.sock'), controller.takeCredential);
   await privateDir(socketDir);
   stopWorker = await listen(serviceSocket, (input) => input.action === '__ping' ? { ready: true } : controller.handle(input));
-  const cli = async (...args) => (await execute(process.execPath, ['bin/abww.js', ...args])).stdout.trim();
+  const cli = async (...args) => (await execute(process.execPath, [...bunOptions, 'bin/abww.js', ...args], {
+    env: childEnv({ ABWW_HOME: stateDir }),
+  })).stdout.trim();
   const work = (...args) => cli('--profile', 'work', ...args);
 
   await assert.rejects(work('open', origin + '/sign-in'), /abww auth login/);
@@ -139,10 +146,10 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
   await stopWorker();
   stopWorker = undefined;
   await browser.closeAll();
-  await writeConfig({
+  await writeFile(join(stateDir, 'config.json'), JSON.stringify({
     chromium, server: 'https://vault.example.test', maskIdentities: false,
     profiles: { public: { allow: [origin] } }, accounts: {},
-  });
+  }), { mode: 0o600 });
   stopWorker = () => cli('stop');
   await Promise.all([
     cli('--profile', 'public', 'open', origin + '/public'),
@@ -152,4 +159,4 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
   await cli('stop');
   await cli('--profile', 'public', 'open', origin + '/public');
   assert.equal(await cli('--profile', 'public', 'get', 'text', 'main'), 'Public fixture');
-});
+}, 45_000);
