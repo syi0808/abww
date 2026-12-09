@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
-import { SafeError, serviceSocket } from './config.js';
-import { callSocket } from './rpc.js';
+import { SafeError } from './config.js';
+import { callWorker } from './worker-client.js';
 
 const options = {
   profile: { type: 'string' },
@@ -62,7 +62,7 @@ export async function runBrowserCli(args, help) {
     return;
   }
   try {
-    const data = await callSocket(serviceSocket, browserRequest(values, positionals));
+    const data = await callWorker(browserRequest(values, positionals));
     if (values.json) console.log(JSON.stringify({ success: true, data, error: null }));
     else console.log(data.snapshot ?? data.text ?? JSON.stringify(data));
   } catch (error) {

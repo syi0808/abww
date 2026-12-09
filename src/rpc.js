@@ -1,6 +1,7 @@
 import { createServer, request } from 'node:http';
-import { rm } from 'node:fs/promises';
 import { SafeError } from './config.js';
+
+export class WorkerUnavailable extends SafeError {}
 
 function send(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json' });
@@ -37,7 +38,6 @@ export async function listen(socketPath, handle) {
   return async () => {
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
-    await rm(socketPath, { force: true });
   };
 }
 
@@ -56,8 +56,19 @@ export function callSocket(socketPath, params, timeout = 120_000) {
         reject(error instanceof SafeError ? error : new SafeError('Invalid worker response.'));
       }
     });
+    let connected = false;
+    connection.once('socket', (socket) => {
+      if (socket.connecting) socket.once('connect', () => { connected = true; });
+      else connected = true;
+    });
     connection.setTimeout(timeout, () => connection.destroy());
-    connection.once('error', () => reject(new SafeError('Cannot reach the abww worker. Run abww serve in a terminal.')));
+    connection.once('error', (error) => {
+      if (!connected && ['ENOENT', 'ECONNREFUSED'].includes(error.code)) {
+        reject(new WorkerUnavailable('The abww worker is not running.'));
+      } else {
+        reject(new SafeError('The worker connection was interrupted. A command already sent was not retried.'));
+      }
+    });
     connection.end(payload);
   });
 }

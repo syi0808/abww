@@ -182,10 +182,17 @@ export function makeController(config, vault, browser) {
       config.maskIdentities ? [...(values?.identities ?? [])] : []);
   }
 
+  function registeredLogins(current, accounts) {
+    return accounts.filter(({ loginUrl }) => pageKey(httpsUrl(loginUrl)) === pageKey(current));
+  }
+
   async function ensurePage(run, allowed, accounts) {
     const current = httpsUrl((await run(['get', 'url'])).url);
-    if (!allowed.has(current.origin) || accounts.some(({ loginUrl }) => pageKey(httpsUrl(loginUrl)) === pageKey(current))) {
+    if (!allowed.has(current.origin)) {
       throw new SafeError('The current page is not available to the agent.');
+    }
+    if (registeredLogins(current, accounts).length) {
+      throw new SafeError('This page requires sign-in. Use abww auth login with a registered account alias.');
     }
   }
 
@@ -266,10 +273,18 @@ export function makeController(config, vault, browser) {
       }
       case 'open': {
         const target = httpsUrl(url);
-        if (!allowed.has(target.origin) || accounts.some(({ loginUrl }) => pageKey(httpsUrl(loginUrl)) === pageKey(target))) {
+        if (!allowed.has(target.origin) || registeredLogins(target, accounts).length) {
           throw new SafeError('Use a registered origin and abww auth login for login pages.');
         }
         await run(['open', target.href]);
+        const landed = httpsUrl((await run(['get', 'url'])).url);
+        const logins = landed.origin === target.origin ? registeredLogins(landed, accounts) : [];
+        if (logins.length === 1) {
+          await login(logins[0], run);
+          if (pageKey(httpsUrl(logins[0].successUrl)) !== pageKey(target) || target.search || target.hash) {
+            await run(['open', target.href]);
+          }
+        }
         await ensurePage(run, allowed, accounts);
         return { status: 'ok' };
       }

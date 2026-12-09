@@ -1,25 +1,25 @@
 #!/usr/bin/env node
 import { constants } from 'node:fs';
-import { access, lstat, mkdtemp, rm } from 'node:fs/promises';
-import { createConnection } from 'node:net';
-import { join } from 'node:path';
+import { access } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { createBrowser, makeController } from '../src/browser.js';
 import {
-  SafeError, findNamed, httpsUrl, localFile, pageKey, privateDir, readConfig,
-  serviceSocket, slug, socketDir, writeConfig,
+  SafeError, findNamed, httpsUrl, localFile, pageKey, readConfig, slug, writeConfig,
 } from '../src/config.js';
 import { runBrowserCli } from '../src/cli.js';
 import { bundledBin, execute } from '../src/process.js';
-import { listen } from '../src/rpc.js';
 import { openVault, vaultItemId } from '../src/vault.js';
+import { serve } from '../src/worker.js';
+import { stopWorker } from '../src/worker-client.js';
 
 const help = 'abww — Agent Browser with Warden\n\n' +
   '  abww setup --server <Vaultwarden HTTPS URL> [--chromium <absolute path>] [--ca <PEM>] [--mask-identities]\n' +
   '  abww profile add <profile> [--allow <HTTPS origin> ...]\n' +
   '  abww account bind <alias> --profile <profile> --item <UUID> --login-url <url> --success-url <url>\n' +
   '  abww profile list | abww account list | abww account unbind <alias>\n' +
-  '  abww serve                      Unlock the vault and run the worker in your terminal\n' +
+  '  abww vault authorize [--login]  Authorize once in your own terminal\n' +
+  '  abww vault revoke               Remove the saved authorization and lock the vault\n' +
+  '  abww stop                       Stop the background worker without revoking authorization\n' +
+  '  abww serve [--temporary]         Run in the foreground (optional)\n' +
   '\nBrowser commands (global options: --profile <name>, --json):\n' +
   '  abww open <https-url>\n' +
   '  abww snapshot [-i|--interactive] [-c|--compact] [-d|--depth <n>] [-s|--selector <selector>]\n' +
@@ -65,7 +65,7 @@ async function setup(args) {
     await execute(await bundledBin('agent-browser'), ['install'], { human: true, timeout: 300_000 });
   }
   await writeConfig(config);
-  console.log('abww is configured. Run abww serve in a local terminal when you are ready to unlock the vault.');
+  console.log('abww is configured. Run abww vault authorize once in your own terminal.');
 }
 
 async function profileCommand(args) {
@@ -130,74 +130,34 @@ async function accountCommand(args) {
     successUrl: successUrl.href, fields, mask: values.mask ?? [],
   };
   await writeConfig(config);
-  console.log('Account bound. Restart abww serve to apply changes.');
+  console.log('Account bound.');
 }
 
-async function listenService(handle) {
-  try {
-    return await listen(serviceSocket, handle);
-  } catch (error) {
-    if (error.code !== 'EADDRINUSE') throw error;
-    const previous = await lstat(serviceSocket);
-    if (!previous.isSocket()) throw new SafeError('Worker socket path is occupied.');
-    const active = await new Promise((answer, fail) => {
-      const connection = createConnection(serviceSocket);
-      connection.once('connect', () => { connection.destroy(); answer(true); });
-      connection.once('error', (failure) => failure.code === 'ECONNREFUSED' ? answer(false) : fail(failure));
-    });
-    if (active) throw new SafeError('An abww worker is already running.');
-    const current = await lstat(serviceSocket);
-    if (current.ino !== previous.ino) throw new SafeError('Worker socket changed. Try again.');
-    await rm(serviceSocket);
-    return listen(serviceSocket, handle);
+async function vaultCommand([action, ...args]) {
+  if (action === 'authorize') {
+    const { values, positionals } = flags(args, { login: { type: 'boolean' } });
+    just(positionals, 0);
+    if (!process.stdin.isTTY || !process.stderr.isTTY) {
+      throw new SafeError('Run abww vault authorize in your own terminal.');
+    }
+    const vault = await openVault(await readConfig());
+    await stopWorker();
+    await vault.authorize({ login: values.login });
+    console.log('Vault authorized. Browser commands now start the worker automatically.');
+    return;
   }
-}
-
-async function serve() {
-  const config = await readConfig();
-  await privateDir(socketDir);
-  const runtime = await mkdtemp('/tmp/abww-r-');
-  const credentialSocket = join(runtime, 'cred.sock');
-  let controller;
-  let browser;
-  let vault;
-  let closeService;
-  let closeCredential;
-  let pending = Promise.resolve();
-  let stopping = false;
-  const stop = async () => {
-    stopping = true;
-    await closeService?.();
-    await pending;
-    await closeCredential?.();
-    await browser?.closeAll();
-    await vault?.lock().catch(() => {});
-    await rm(runtime, { force: true, recursive: true });
-  };
-  try {
-    closeService = await listenService((input) => {
-      if (!controller || stopping) throw new SafeError('The abww worker is not ready.');
-      const operation = pending.then(() => {
-        if (stopping) throw new SafeError('The abww worker is stopping.');
-        return controller.handle(input);
-      });
-      pending = operation.catch(() => {});
-      return operation;
-    });
-    vault = await openVault(config);
-    await vault.unlock();
-    browser = await createBrowser(config, runtime, credentialSocket);
-    const ready = makeController(config, vault, browser);
-    closeCredential = await listen(credentialSocket, (input) => ready.takeCredential(input));
-    controller = ready;
-    console.error('abww is ready. Press Ctrl-C to lock the vault and stop the worker.');
-    await new Promise((done) => {
-      process.once('SIGINT', done);
-      process.once('SIGTERM', done);
-    });
-  } finally {
-    await stop();
+  if (action === 'revoke') {
+    just(args, 0);
+    const vault = await openVault(await readConfig());
+    try {
+      await vault.revoke();
+    } finally {
+      await stopWorker();
+    }
+    console.log('Saved vault authorization removed. Website sessions were not cleared.');
+    return;
   }
+  throw new SafeError('Use abww vault authorize or abww vault revoke.');
 }
 
 async function main([action, ...args]) {
@@ -205,7 +165,14 @@ async function main([action, ...args]) {
   if (action === 'setup') return setup(args);
   if (action === 'profile') return profileCommand(args);
   if (action === 'account') return accountCommand(args);
-  if (action === 'serve') { just(args, 0); return serve(); }
+  if (action === 'vault') return vaultCommand(args);
+  if (action === 'stop') { just(args, 0); await stopWorker(); return; }
+  if (action === 'serve') {
+    if (args.length === 1 && args[0] === '--temporary') return serve({ temporary: true });
+    just(args, 0);
+    return serve();
+  }
+  if (action === '__worker') { just(args, 0); return serve({ background: true }); }
   return runBrowserCli([action, ...args], help);
 }
 

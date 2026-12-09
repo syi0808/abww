@@ -21,7 +21,9 @@
   },
   "dependencies": {
     "@bitwarden/cli": "2026.11.1",
-    "agent-browser": "0.45.0"
+    "@napi-rs/keyring": "2.1.2",
+    "agent-browser": "0.45.0",
+    "proper-lockfile": "4.1.2"
   },
   "bundleDependencies": [
     "@bitwarden/cli"

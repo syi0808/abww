@@ -16,7 +16,7 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
   const runtime = await mkdtemp('/tmp/abww-test-');
   process.env.ABWW_HOME = join(runtime, 'state');
   const { createBrowser, makeController } = await import('../src/browser.js');
-  const { privateDir, serviceSocket, socketDir } = await import('../src/config.js');
+  const { privateDir, serviceSocket, socketDir, writeConfig } = await import('../src/config.js');
   const { listen } = await import('../src/rpc.js');
   let page;
   let browser;
@@ -50,6 +50,7 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
     id: '12345678-1234-1234-1234-1234567890ab' };
   const logged = [];
   let unsafeForm = true;
+  let requiresFreshLogin = false;
   const form = '<form method="post"><label>Email <input type="email" name="username"></label>' +
     '<label>Password <input type="password" name="password"></label><button type="submit">Sign in</button></form>';
   page = createServer({ key: await readFile(keyFile), cert }, async (request, response) => {
@@ -61,6 +62,7 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
       const valid = fields.get('username') === credential.username && fields.get('password') === credential.password;
       logged.push(valid);
       if (!valid) { response.writeHead(401).end('Denied'); return; }
+      requiresFreshLogin = false;
       response.writeHead(303, { Location: '/dashboard', 'Set-Cookie': 'fixture=ok; Secure; HttpOnly; Max-Age=600; Path=/' }).end();
       return;
     }
@@ -68,12 +70,13 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
       response.end(unsafeForm ? form.replace('<form ', '<form action="https://different.example.test/" ') : form);
       return;
     }
-    if (request.url === '/dashboard' && request.headers.cookie?.includes('fixture=ok')) {
+    if (request.url === '/dashboard' && !requiresFreshLogin && request.headers.cookie?.includes('fixture=ok')) {
       response.end('<main id="dashboard">Dashboard ' + credential.username + ' ' + encodeURIComponent(credential.password) +
         ' <label>Note <input id="note" type="text"></label><output id="saved"></output>' +
         ' <button aria-label="' + credential.name + '" onclick="saved.textContent = note.value">Settings</button></main>');
       return;
     }
+    if (request.url === '/public') { response.end('<main>Public fixture</main>'); return; }
     response.writeHead(303, { Location: '/sign-in' }).end();
   });
   await new Promise((done) => page.listen(0, '127.0.0.1', done));
@@ -89,7 +92,7 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
   const controller = makeController(config, vault, browser);
   stopBroker = await listen(join(runtime, 'cred.sock'), controller.takeCredential);
   await privateDir(socketDir);
-  stopWorker = await listen(serviceSocket, controller.handle);
+  stopWorker = await listen(serviceSocket, (input) => input.action === '__ping' ? { ready: true } : controller.handle(input));
   const cli = async (...args) => (await execute(process.execPath, ['bin/abww.js', ...args])).stdout.trim();
   const work = (...args) => cli('--profile', 'work', ...args);
 
@@ -125,4 +128,28 @@ test('the abww CLI logs in privately, masks Chromium output, and preserves a ses
   await work('close');
   await work('open', origin + '/dashboard');
   assert.match(await work('get', 'text', 'body'), /Dashboard/);
+  assert.deepEqual(logged, [true]);
+
+  requiresFreshLogin = true;
+  await work('open', origin + '/dashboard');
+  assert.deepEqual(logged, [true, true]);
+  assert.match(await work('get', 'text', '#dashboard'), /Dashboard/);
+
+  // Run the real background worker with a public profile: no fake login and no Keychain access.
+  await stopWorker();
+  stopWorker = undefined;
+  await browser.closeAll();
+  await writeConfig({
+    chromium, server: 'https://vault.example.test', maskIdentities: false,
+    profiles: { public: { allow: [origin] } }, accounts: {},
+  });
+  stopWorker = () => cli('stop');
+  await Promise.all([
+    cli('--profile', 'public', 'open', origin + '/public'),
+    cli('--profile', 'public', 'open', origin + '/public'),
+  ]);
+  assert.equal(await cli('--profile', 'public', 'get', 'text', 'main'), 'Public fixture');
+  await cli('stop');
+  await cli('--profile', 'public', 'open', origin + '/public');
+  assert.equal(await cli('--profile', 'public', 'get', 'text', 'main'), 'Public fixture');
 });
