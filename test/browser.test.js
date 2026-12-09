@@ -6,15 +6,13 @@ import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const execute = promisify(execFile);
 const testChromium = process.env.ABWW_TEST_CHROMIUM ||
   (process.platform === 'darwin' ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '');
 const hasChromium = testChromium && await access(testChromium).then(() => true, () => false);
 
-test('the Chromium worker logs in privately, masks page output, and preserves a session', { skip: !hasChromium }, async (t) => {
+test('the abww CLI logs in privately, masks Chromium output, and preserves a session', { skip: !hasChromium }, async (t) => {
   const runtime = await mkdtemp('/tmp/abww-test-');
   process.env.ABWW_HOME = join(runtime, 'state');
   const { createBrowser, makeController } = await import('../src/browser.js');
@@ -24,9 +22,7 @@ test('the Chromium worker logs in privately, masks page output, and preserves a 
   let browser;
   let stopBroker;
   let stopWorker;
-  let client;
   t.after(async () => {
-    await client?.close();
     await stopWorker?.();
     await browser?.closeAll();
     await stopBroker?.();
@@ -74,7 +70,8 @@ test('the Chromium worker logs in privately, masks page output, and preserves a 
     }
     if (request.url === '/dashboard' && request.headers.cookie?.includes('fixture=ok')) {
       response.end('<main id="dashboard">Dashboard ' + credential.username + ' ' + encodeURIComponent(credential.password) +
-        ' <button aria-label="' + credential.name + '">Settings</button></main>');
+        ' <label>Note <input id="note" type="text"></label><output id="saved"></output>' +
+        ' <button aria-label="' + credential.name + '" onclick="saved.textContent = note.value">Settings</button></main>');
       return;
     }
     response.writeHead(303, { Location: '/sign-in' }).end();
@@ -91,39 +88,41 @@ test('the Chromium worker logs in privately, masks page output, and preserves a 
   const vault = { async sync() {}, async get() { return { ...credential, uris: [origin] }; } };
   const controller = makeController(config, vault, browser);
   stopBroker = await listen(join(runtime, 'cred.sock'), controller.takeCredential);
+  await privateDir(socketDir);
+  stopWorker = await listen(serviceSocket, controller.handle);
+  const cli = async (...args) => (await execute(process.execPath, ['bin/abww.js', ...args])).stdout.trim();
+  const work = (...args) => cli('--profile', 'work', ...args);
 
-  const withProfile = (action, params) => controller.handle({ action, profile: 'work', ...params });
-  await assert.rejects(withProfile('open', { url: origin + '/sign-in' }), /use abww login/);
-  await assert.rejects(withProfile('open', { url: 'https://example.test/' }), /registered origin/);
-  await assert.rejects(withProfile('cookies'), /Unsupported browser action/);
-  await assert.rejects(controller.handle({ action: 'login', profile: 'other', account: 'portal' }), /not bound/);
+  await assert.rejects(work('open', origin + '/sign-in'), /abww auth login/);
+  await assert.rejects(work('open', 'https://example.test/'), /registered origin/);
+  await assert.rejects(work('cookies'), /Unsupported command/);
+  await assert.rejects(work('mcp'), /Unsupported command/);
+  await assert.rejects(
+    work('get', 'value', '#note', '--json'),
+    (error) => error.code === 1 && JSON.parse(error.stdout).success === false,
+  );
+  await assert.rejects(cli('auth', 'login', 'portal', '--profile', 'other'), /not bound/);
   assert.throws(() => controller.takeCredential({ profileName: 'work', itemRef: 'unauthorized' }), /denied/);
-  await assert.rejects(withProfile('login', { account: 'portal' }), /same-origin HTTPS POST form/);
+  await assert.rejects(work('auth', 'login', 'portal'), /same-origin HTTPS POST form/);
   assert.deepEqual(logged, []);
   unsafeForm = false;
-  assert.deepEqual(await withProfile('login', { account: 'portal' }), { status: 'ok' });
+  assert.deepEqual(JSON.parse(await work('auth', 'login', 'portal', '--json')), {
+    success: true, data: { status: 'ok' }, error: null,
+  });
   assert.deepEqual(logged, [true]);
 
-  const { read } = await withProfile('read');
-  const { snapshot } = await withProfile('snapshot');
+  const read = await work('get', 'text', '#dashboard');
+  const { data: { snapshot } } = JSON.parse(await work('snapshot', '-ic', '-d', '5', '-s', '#dashboard', '--json'));
   assert.match(read, /Dashboard.*\[REDACTED\]/);
   assert.doesNotMatch(read, /fixture-user|synthetic/);
   assert.doesNotMatch(snapshot, /Fixture account|fixture-user|synthetic/);
+  const settings = snapshot.match(/button.*\[ref=(\w+)\]/)?.[1];
+  assert.ok(settings, 'the snapshot provides a clickable reference');
+  await work('fill', '#note', 'Filtered CLI');
+  await work('click', '@' + settings);
+  assert.equal(await work('get', 'text', '#saved'), 'Filtered CLI');
 
-  await privateDir(socketDir);
-  stopWorker = await listen(serviceSocket, controller.handle);
-  client = new Client({ name: 'abww-fixture', version: '1.0.0' });
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['bin/abww.js', 'mcp'], env: { ABWW_HOME: process.env.ABWW_HOME },
-  }));
-  const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(({ name }) => name).sort(),
-    ['abww_click', 'abww_close', 'abww_fill', 'abww_login', 'abww_open', 'abww_read', 'abww_snapshot']);
-  const response = await client.callTool({ name: 'abww_read', arguments: { profile: 'work' } });
-  assert.match(response.content[0].text, /Dashboard/);
-  assert.doesNotMatch(response.content[0].text, /fixture-user|synthetic/);
-
-  await withProfile('close');
-  await withProfile('open', { url: origin + '/dashboard' });
-  assert.match((await withProfile('read')).read, /Dashboard/);
+  await work('close');
+  await work('open', origin + '/dashboard');
+  assert.match(await work('get', 'text', 'body'), /Dashboard/);
 });

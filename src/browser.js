@@ -120,18 +120,33 @@ export function redact(raw, values, identity = []) {
   return output.slice(0, 30_000);
 }
 
-function ref(value) {
-  if (typeof value !== 'string' || !/^@e[1-9][0-9]{0,8}$/.test(value)) {
-    throw new SafeError('Use an element reference from abww snapshot.');
-  }
-  return value;
-}
-
 function argText(value) {
   if (typeof value !== 'string' || value.length > 4000 || value.startsWith('-') || value.includes('\0')) {
     throw new SafeError('Invalid text argument.');
   }
   return value;
+}
+
+function elementSelector(value) {
+  const selector = argText(value);
+  if (!selector.trim() || (selector.startsWith('@') && !/^@e[1-9][0-9]{0,8}$/.test(selector))) {
+    throw new SafeError('Use a CSS selector or an element reference from abww snapshot.');
+  }
+  return selector;
+}
+
+function snapshotArgs({ interactive, compact, depth, selector }) {
+  const args = ['snapshot'];
+  if (interactive === true) args.push('--interactive');
+  if (compact === true) args.push('--compact');
+  if (depth !== undefined) {
+    if (typeof depth !== 'string' || !/^\d+$/.test(depth) || !Number.isSafeInteger(Number(depth))) {
+      throw new SafeError('Snapshot depth must be a nonnegative integer.');
+    }
+    args.push('--depth', depth);
+  }
+  if (selector !== undefined) args.push('--selector', elementSelector(selector));
+  return args;
 }
 
 export function makeController(config, vault, browser) {
@@ -234,7 +249,8 @@ export function makeController(config, vault, browser) {
     return { username, password };
   }
 
-  async function handle({ action, profile, account, url, element, text } = {}) {
+  async function handle(request = {}) {
+    const { action, profile, account, url, element, text } = request;
     const settings = findNamed(config.profiles, profile, 'profile');
     const accounts = Object.values(config.accounts).filter((entry) => entry.profile === profile);
     const allowed = new Set([...settings.allow, ...accounts.map((entry) => httpsUrl(entry.loginUrl).origin)]);
@@ -251,27 +267,28 @@ export function makeController(config, vault, browser) {
       case 'open': {
         const target = httpsUrl(url);
         if (!allowed.has(target.origin) || accounts.some(({ loginUrl }) => pageKey(httpsUrl(loginUrl)) === pageKey(target))) {
-          throw new SafeError('Use a registered origin and use abww login for login pages.');
+          throw new SafeError('Use a registered origin and abww auth login for login pages.');
         }
         await run(['open', target.href]);
         await ensurePage(run, allowed, accounts);
         return { status: 'ok' };
       }
       case 'snapshot':
-      case 'read': {
+      case 'get_text': {
         await ensurePage(run, allowed, accounts);
-        const result = action === 'snapshot' ? (await run(['snapshot'])).snapshot :
-          (await run(['get', 'text', element === undefined ? 'body' : ref(element)])).text;
+        const key = action === 'snapshot' ? 'snapshot' : 'text';
+        const args = action === 'snapshot' ? snapshotArgs(request) : ['get', 'text', elementSelector(element)];
+        const result = await run(args);
         await ensurePage(run, allowed, accounts);
-        return { [action]: await filterPage(profile, accounts, result) };
+        return { [key]: await filterPage(profile, accounts, result[key]) };
       }
       case 'click':
       case 'fill': {
         await ensurePage(run, allowed, accounts);
-        const target = ref(element);
+        const target = elementSelector(element);
         if (action === 'fill') {
           const type = await run(['get', 'attr', target, 'type']);
-          if (type.value?.toLowerCase() === 'password') throw new SafeError('Password fields require abww login.');
+          if (type.value?.toLowerCase() === 'password') throw new SafeError('Password fields require abww auth login.');
           await run(['fill', target, argText(text)]);
         } else {
           await run(['click', target]);

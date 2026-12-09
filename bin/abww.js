@@ -9,9 +9,9 @@ import {
   SafeError, findNamed, httpsUrl, localFile, pageKey, privateDir, readConfig,
   serviceSocket, slug, socketDir, writeConfig,
 } from '../src/config.js';
-import { startMcp } from '../src/interface.js';
+import { runBrowserCli } from '../src/cli.js';
 import { bundledBin, execute } from '../src/process.js';
-import { callSocket, listen } from '../src/rpc.js';
+import { listen } from '../src/rpc.js';
 import { openVault, vaultItemId } from '../src/vault.js';
 
 const help = 'abww — Agent Browser with Warden\n\n' +
@@ -20,9 +20,11 @@ const help = 'abww — Agent Browser with Warden\n\n' +
   '  abww account bind <alias> --profile <profile> --item <UUID> --login-url <url> --success-url <url>\n' +
   '  abww profile list | abww account list | abww account unbind <alias>\n' +
   '  abww serve                      Unlock the vault and run the worker in your terminal\n' +
-  '  abww mcp                        Expose the filtered browser tools over stdio\n' +
-  '  abww login <profile> <alias> | open <profile> <url> | snapshot <profile>\n' +
-  '  abww read <profile> [@eN] | click <profile> @eN | fill <profile> @eN <text> | close <profile>\n';
+  '\nBrowser commands (global options: --profile <name>, --json):\n' +
+  '  abww open <https-url>\n' +
+  '  abww snapshot [-i|--interactive] [-c|--compact] [-d|--depth <n>] [-s|--selector <selector>]\n' +
+  '  abww get text <selector> | click <selector> | fill <selector> <text>\n' +
+  '  abww auth login <alias> | close\n';
 
 function flags(args, options) {
   return parseArgs({ args, options, allowPositionals: true, allowNegative: true });
@@ -198,28 +200,13 @@ async function serve() {
   }
 }
 
-const argumentsByAction = {
-  login: ['profile', 'account'], open: ['profile', 'url'], snapshot: ['profile'],
-  read: ['profile', 'element'], click: ['profile', 'element'],
-  fill: ['profile', 'element', 'text'], close: ['profile'],
-};
-
 async function main([action, ...args]) {
   if (!action || ['--help', 'help', '-h'].includes(action)) { console.log(help); return; }
   if (action === 'setup') return setup(args);
   if (action === 'profile') return profileCommand(args);
   if (action === 'account') return accountCommand(args);
   if (action === 'serve') { just(args, 0); return serve(); }
-  if (action === 'mcp') { just(args, 0); return startMcp(); }
-  if (Object.hasOwn(argumentsByAction, action)) {
-    const names = argumentsByAction[action];
-    if (action !== 'read' || args.length !== 1) just(args, names.length);
-    const input = Object.fromEntries(args.map((value, index) => [names[index], value]));
-    const result = await callSocket(serviceSocket, { action, ...input });
-    console.log(result.snapshot ?? result.read ?? JSON.stringify(result));
-    return;
-  }
-  throw new SafeError('Unknown abww command. Run abww --help.');
+  return runBrowserCli([action, ...args], help);
 }
 
 main(process.argv.slice(2)).catch((error) => {

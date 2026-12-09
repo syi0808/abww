@@ -28,26 +28,22 @@ The bundled Bitwarden client prompts for Vaultwarden login or unlock, using an i
 
 ## Give the agent browser access
 
-Register only the MCP bridge with the agent, for example:
+Use the CLI in the same style as agent-browser. The browser commands are a filtered subset; abww does not forward arbitrary agent-browser commands or flags.
 
-    {
-      "mcpServers": {
-        "abww": { "command": "abww", "args": ["mcp"] }
-      }
-    }
+    abww --profile work auth login portal
+    abww --profile work open https://app.example.com/dashboard
+    abww --profile work snapshot -i
+    abww --profile work click @e3
+    abww --profile work get text main --json
+    abww --profile work close
 
-The exposed tools are `abww_login`, `abww_open`, `abww_snapshot`, `abww_read`, `abww_click`, `abww_fill`, and `abww_close`. The matching commands can also be run from an operator shell:
-
-    abww login work portal
-    abww snapshot work
-    abww click work @e3
-    abww read work
+Pass a registered profile name with `--profile`, or register a profile named `default` to omit the flag. `click`, `fill`, and `get text` accept a CSS selector or an element reference from `snapshot`. Run `abww --help` to see the supported commands and flags. Keep `setup`, `profile`, `account`, and `serve` as operator commands.
 
 ## What the boundary protects
 
 - The agent requests a registered alias, never a password. The trusted worker validates the vault URI and login page, then grants the private credential plugin a one-use lookup. It checks the configured post-login path rather than treating form submission as success.
 - Agent tools do not expose raw agent-browser output, arbitrary JavaScript, screenshots, network capture, cookies, saved state, or storage. Reads return text filtered in the worker. Known passwords and common escaped/URL-encoded forms are always redacted; optional identity masking is limited to known vault values, not arbitrary PII detection.
-- Run the worker where the agent cannot reach its process, browser debugging endpoint, or files. The local MCP bridge is a boundary for a tool-only agent, not a sandbox for a process with shell access under the same OS identity. Never give an agent the worker's terminal or raw CLI. The worker and browser remain trusted, as does the registered login site. Output filtering cannot guarantee removal if a site deliberately transforms a secret into an unknown representation.
+- Allow the agent to invoke only the supported abww browser commands. Run the worker where the agent cannot directly reach its process, debugging endpoint, or files. The CLI is not a sandbox for a process with unrestricted shell access under the worker's OS identity. The worker and browser remain trusted, as does the registered login site. Output filtering cannot guarantee removal if a site deliberately transforms a secret into an unknown representation.
 - v1 supports a single same-origin HTTPS POST login form and a distinct authenticated landing path. If necessary, set `--username-selector`, `--password-selector`, or `--submit-selector` on the binding. Multi-step logins, third-party SSO, site MFA, and cross-origin credential forms are not supported. Navigation checks restrict what the agent can open or observe; they are not a browser network firewall.
 
 ## Development

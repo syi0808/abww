@@ -21,10 +21,11 @@
   },
   "dependencies": {
     "@bitwarden/cli": "2026.11.1",
-    "@modelcontextprotocol/sdk": "1.32.2",
     "agent-browser": "0.45.0"
   },
-  "bundleDependencies": ["@bitwarden/cli"],
+  "bundleDependencies": [
+    "@bitwarden/cli"
+  ],
   "overrides": {
     "@bitwarden/cli": {
       "multer": "2.5.0",
