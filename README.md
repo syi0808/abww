@@ -1,0 +1,59 @@
+# abww — Agent Browser with Warden
+
+One command-line tool for Chromium profiles, Vaultwarden-backed sign-in, and filtered browser tools for agents. It installs pinned copies of Bitwarden Password Manager CLI and agent-browser as dependencies; neither needs a separate global installation.
+
+## Set up
+
+Requires Node.js 22+ on macOS or Linux. From this checkout:
+
+    npm ci && npm install -g .
+    abww setup --server https://vault.example.com
+    abww profile add work
+
+Setup prepares Chrome for Testing. To use an installed Chromium-based browser instead, pass its absolute executable path with `--chromium`. If Vaultwarden uses a private CA, pass its PEM file with `--ca`. To mask known vault usernames, item IDs, and item names in page text, add `--mask-identities`. Include additional site-specific identifiers with `--mask <value>` on the binding. Password masking is always enabled.
+
+In your existing Vaultwarden vault, make sure the login item contains the site's HTTPS URI. Bind its UUID to a profile and specify the distinct, same-origin page that the site opens after sign-in:
+
+    abww account bind portal --profile work --item 12345678-1234-1234-1234-1234567890ab \
+      --login-url https://app.example.com/sign-in \
+      --success-url https://app.example.com/dashboard
+
+Use `--success-selector <selector>` to additionally require a login-only element to be visible. Use separate profiles for separate identities on the same site. Profiles store browser state locally under `~/.abww/profiles`; cookies and localStorage survive a browser restart according to the site's own expiry rules. Use `abww profile add work --allow https://docs.example.com` to register additional navigation origins. Bindings can be listed or removed with `abww account list` and `abww account unbind portal`.
+
+Start the private worker **in your own terminal**, not as an agent tool:
+
+    abww serve
+
+The bundled Bitwarden client prompts for Vaultwarden login or unlock, using an isolated data directory. The worker captures the vault session key without printing it. Stop with Ctrl-C to close the browsers and lock the vault. Restart the worker after modifying bindings.
+
+## Give the agent browser access
+
+Register only the MCP bridge with the agent, for example:
+
+    {
+      "mcpServers": {
+        "abww": { "command": "abww", "args": ["mcp"] }
+      }
+    }
+
+The exposed tools are `abww_login`, `abww_open`, `abww_snapshot`, `abww_read`, `abww_click`, `abww_fill`, and `abww_close`. The matching commands can also be run from an operator shell:
+
+    abww login work portal
+    abww snapshot work
+    abww click work @e3
+    abww read work
+
+## What the boundary protects
+
+- The agent requests a registered alias, never a password. The trusted worker validates the vault URI and login page, then grants the private credential plugin a one-use lookup. It checks the configured post-login path rather than treating form submission as success.
+- Agent tools do not expose raw agent-browser output, arbitrary JavaScript, screenshots, network capture, cookies, saved state, or storage. Reads return text filtered in the worker. Known passwords and common escaped/URL-encoded forms are always redacted; optional identity masking is limited to known vault values, not arbitrary PII detection.
+- Run the worker where the agent cannot reach its process, browser debugging endpoint, or files. The local MCP bridge is a boundary for a tool-only agent, not a sandbox for a process with shell access under the same OS identity. Never give an agent the worker's terminal or raw CLI. The worker and browser remain trusted, as does the registered login site. Output filtering cannot guarantee removal if a site deliberately transforms a secret into an unknown representation.
+- v1 supports a single same-origin HTTPS POST login form and a distinct authenticated landing path. If necessary, set `--username-selector`, `--password-selector`, or `--submit-selector` on the binding. Multi-step logins, third-party SSO, site MFA, and cross-origin credential forms are not supported. Navigation checks restrict what the agent can open or observe; they are not a browser network firewall.
+
+## Development
+
+    npm ci
+    npm run check
+    npm test
+
+The browser test uses a local HTTPS login fixture and a synthetic vault credential. It runs against Chrome on macOS, or a path supplied via `ABWW_TEST_CHROMIUM` on another host. An actual Vaultwarden login requires your instance and credentials; the fixture does not touch them.
