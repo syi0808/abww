@@ -11,17 +11,17 @@ export async function bundledBin(name) {
 
 export function childEnv(extra = {}) {
   const base = {};
-  for (const key of ['HOME', 'PATH', 'TMPDIR', 'USER', 'LANG', 'LC_ALL', 'TERM']) {
+  for (const key of ['HOME', 'PATH', 'TMPDIR', 'USER', 'LANG', 'LC_ALL', 'TERM', 'XDG_CACHE_HOME']) {
     if (process.env[key] !== undefined) base[key] = process.env[key];
   }
   return { ...base, ...extra };
 }
 
-export async function execute(binary, args, { env = childEnv(), human = false, timeout = 40_000 } = {}) {
+export async function execute(binary, args, { env = childEnv(), human = false, input, timeout = 40_000 } = {}) {
   let child;
   try {
     child = Bun.spawn([process.execPath, ...bunOptions, binary, ...args], {
-      env, stdin: human ? 'inherit' : 'ignore', stdout: 'pipe', stderr: human ? 'inherit' : 'ignore',
+      env, stdin: input === undefined ? (human ? 'inherit' : 'ignore') : Buffer.from(input), stdout: 'pipe', stderr: human ? 'inherit' : 'ignore',
       timeout, killSignal: 'SIGKILL',
     });
   } catch {

@@ -25,5 +25,4 @@ test('the worker does not release a password for an unregistered vault origin', 
     run() { assert.fail('Cannot open a browser with a mismatched vault item.'); },
   });
   await assert.rejects(controller.handle({ action: 'login', profile: 'work', account: 'only' }), /not registered/);
-  assert.throws(() => controller.takeCredential({}), /denied/);
 });

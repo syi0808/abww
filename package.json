@@ -1,7 +1,7 @@
 {
   "name": "abww",
   "version": "0.1.0",
-  "description": "Agent Browser with Warden: Chromium automation with private Vaultwarden sign-in",
+  "description": "Agent Browser with Warden: Camoucat automation with private Vaultwarden sign-in",
   "type": "module",
   "packageManager": "bun@1.4.5",
   "bin": {
@@ -22,7 +22,8 @@
   "dependencies": {
     "@bitwarden/cli": "2026.11.1",
     "@napi-rs/keyring": "2.1.2",
-    "agent-browser": "0.45.0",
+    "agent-browser": "0.45.1",
+    "camoucat": "0.5.12",
     "proper-lockfile": "4.1.2"
   },
   "overrides": {

@@ -31,19 +31,20 @@ async function listenService(handle) {
   }
 }
 
+const idleTimeout = 60 * 60_000;
+
 export async function serve({ temporary = false, background = false } = {}) {
   await privateDir(socketDir);
   const runtime = await mkdtemp('/tmp/abww-r-');
-  const credentialSocket = join(runtime, 'cred.sock');
   let config;
   let controller;
   let browser;
   let vault;
   let closeService;
-  let closeCredential;
   let pending = Promise.resolve();
   let stopping = false;
   let ready = false;
+  let idle;
   const stopped = Promise.withResolvers();
 
   function requestStop() {
@@ -58,10 +59,7 @@ export async function serve({ temporary = false, background = false } = {}) {
       if (config && temporary) throw new SafeError('Restart the temporary worker after changing the vault server.');
       vault = await openVault(next);
     }
-    if (!config || next.chromium !== config.chromium) {
-      await browser?.closeAll();
-      browser = await createBrowser(next, runtime, credentialSocket, join(home, 'profiles'));
-    }
+    browser ??= await createBrowser(runtime, join(home, 'profiles'));
     controller = makeController(next, vault, browser);
     config = next;
   }
@@ -79,6 +77,8 @@ export async function serve({ temporary = false, background = false } = {}) {
       return controller.handle(input);
     });
     pending = operation.catch(() => {});
+    clearTimeout(idle);
+    idle = setTimeout(() => { pending = pending.then(() => browser?.closeAll()); }, idleTimeout);
     return operation;
   }
 
@@ -89,14 +89,13 @@ export async function serve({ temporary = false, background = false } = {}) {
     await refresh();
     if (temporary) await vault.unlockTemporarily();
     if (stopping) return;
-    closeCredential = await listen(credentialSocket, (input) => controller.takeCredential(input));
     ready = true;
     if (!background) console.error('abww is ready. Press Ctrl-C to stop this worker.');
     await stopped.promise;
   } finally {
     stopping = true;
+    clearTimeout(idle);
     await pending;
-    await closeCredential?.();
     await browser?.closeAll();
     await vault?.close().catch(() => {});
     await closeService?.();

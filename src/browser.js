@@ -1,36 +1,15 @@
-import { randomBytes } from 'node:crypto';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
-import { SafeError, findNamed, httpsUrl, pageKey, privateDir } from './config.js';
-import { bundledBin, bunOptions, childEnv, execute } from './process.js';
+import { launchCamoucat } from './camoucat.js';
+import { SafeError, findNamed, httpsUrl, pageKey } from './config.js';
+import { bundledBin, childEnv, execute } from './process.js';
 
 export const selectors = {
   username: 'input[autocomplete="username"],input[type="email"],input[name="username"]',
   password: 'input[type="password"]',
   submit: 'button[type="submit"],input[type="submit"],button:not([type])',
 };
-
-const pluginPath = fileURLToPath(new URL('./credential-plugin.js', import.meta.url));
-const authProvider = 'abww-vault';
-
-async function prepareProfile(path) {
-  const profile = join(path, 'Default');
-  await privateDir(profile);
-  const filename = join(profile, 'Preferences');
-  let preferences = {};
-  try {
-    preferences = JSON.parse(await readFile(filename, 'utf8'));
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
-  preferences.credentials_enable_service = false;
-  preferences.profile = { ...preferences.profile, password_manager_enabled: false };
-  const staging = filename + '.abww';
-  await writeFile(staging, JSON.stringify(preferences), { mode: 0o600 });
-  await rename(staging, filename);
-}
 
 function verifyForm({ fields, origin }) {
   const one = (selector) => {
@@ -42,48 +21,54 @@ function verifyForm({ fields, origin }) {
   const submit = one(fields.submit);
   const form = password?.form;
   return Boolean(
-    form && user?.form === form && submit?.form === form && password.type === 'password' &&
+    location.origin === origin && form && user?.form === form && submit?.form === form && password.type === 'password' &&
     ['email', 'text'].includes(user.type) && submit.type === 'submit' &&
     (submit.getAttribute('formmethod') || form.method).toLowerCase() === 'post' &&
     new URL(submit.getAttribute('formaction') || form.action, location.href).origin === origin,
   );
 }
 
-export async function createBrowser(config, runtime, credentialSocket, profilesDir) {
+export async function createBrowser(runtime, profilesDir) {
   const binary = await bundledBin('agent-browser');
   const jsonPath = join(runtime, 'agent-browser.json');
-  await writeFile(jsonPath, JSON.stringify({
-    noWebmcp: true,
-    observe: false,
-    plugins: [{ name: authProvider, command: process.execPath, args: [...bunOptions, pluginPath, credentialSocket],
-      capabilities: ['credential.read'] }],
-  }), { mode: 0o600 });
-  const env = childEnv({ AGENT_BROWSER_SOCKET_DIR: runtime, AGENT_BROWSER_NO_WEBCMCP: '1' });
-  const sessions = new Set();
+  await writeFile(jsonPath, JSON.stringify({ observe: false }), { mode: 0o600 });
+  const env = childEnv({ AGENT_BROWSER_SOCKET_DIR: runtime });
+  const browsers = new Map();
 
-  async function run(profile, argv) {
-    const profilePath = join(profilesDir, profile);
-    if (!sessions.has(profile)) {
-      if (argv[0] === 'close') return {};
-      await privateDir(profilePath);
-      await prepareProfile(profilePath);
-    }
-    const args = ['--config', jsonPath, '--json', '--session', profile, '--profile', profilePath];
-    if (config.chromium) args.push('--executable-path', config.chromium);
-    sessions.add(profile);
+  async function command(profile, endpoint, argv, input) {
     let output;
     try {
-      output = JSON.parse(await execute(binary, [...args, ...argv], { env }));
+      output = JSON.parse(await execute(binary,
+        ['--config', jsonPath, '--json', '--session', profile, '--cdp', endpoint, ...argv], { env, input }));
     } catch {
       throw new SafeError('Browser command failed.');
     }
+    if (argv[0] === 'batch') return output;
     if (output.success !== true) throw new SafeError('Browser command failed.');
-    if (argv[0] === 'close') sessions.delete(profile);
     return output.data;
   }
 
+  async function run(profile, argv, input) {
+    let browser = browsers.get(profile);
+    if (argv[0] === 'close') {
+      if (!browser) return {};
+      await command(profile, browser.endpoint, argv).catch(() => {});
+      await browser.close();
+      browsers.delete(profile);
+      return {};
+    }
+    if (!browser?.running()) {
+      browser = await launchCamoucat(join(profilesDir, profile));
+      browsers.set(profile, browser);
+      // Camoucat starts with an unfocused window, where pages miss focus events and fill fails
+      // after a navigation. Opening a tab activates the window.
+      await command(profile, browser.endpoint, ['tab', 'new']);
+    }
+    return command(profile, browser.endpoint, argv, input);
+  }
+
   async function closeAll() {
-    await Promise.allSettled([...sessions].map((profile) => run(profile, ['close'])));
+    await Promise.allSettled([...browsers.keys()].map((profile) => run(profile, ['close'])));
   }
 
   return { run, closeAll };
@@ -153,7 +138,6 @@ export function makeController(config, vault, browser) {
   const inspected = new Set();
   const filters = new Map();
   const quarantined = new Set();
-  let grant;
 
   async function addCredential(account) {
     const credential = await vault.get(account.item);
@@ -211,17 +195,14 @@ export function makeController(config, vault, browser) {
       if ((await run(['eval', formCheck])).result !== true) {
         throw new SafeError('Login requires one identifiable, same-origin HTTPS POST form.');
       }
-      const token = randomBytes(32).toString('hex');
-      grant = { token, profile: account.profile, url: url.href, credential };
-      try {
-        await run(['auth', 'login', account.profile, '--credential-provider', authProvider,
-          '--item', token, '--no-navigate', '--url', url.href,
-          '--username-selector', fields.username, '--password-selector', fields.password,
-          '--submit-selector', fields.submit]);
-        if (grant) throw new SafeError('The browser did not consume the credential.');
-      } finally {
-        grant = undefined;
-      }
+      // Standard input keeps the credential out of the process list. --bail stops before
+      // the password if the page changed after the check above.
+      await run(['batch', '--bail', '--omit-command'], JSON.stringify([
+        ['fill', fields.username, '--', credential.username],
+        ['eval', 'if (!' + formCheck + ') throw new Error()'],
+        ['fill', fields.password, '--', credential.password],
+        ['click', fields.submit],
+      ]));
 
       for (let attempt = 0; attempt < 20; attempt += 1) {
         const currentPage = httpsUrl((await run(['get', 'url'])).url);
@@ -247,21 +228,12 @@ export function makeController(config, vault, browser) {
     }
   }
 
-  function takeCredential({ profileName, itemRef, url } = {}) {
-    if (!grant || itemRef !== grant.token || profileName !== grant.profile || url !== grant.url) {
-      throw new SafeError('Credential request denied.');
-    }
-    const { username, password } = grant.credential;
-    grant = undefined;
-    return { username, password };
-  }
-
   async function handle(request = {}) {
     const { action, profile, account, url, element, text } = request;
     const settings = findNamed(config.profiles, profile, 'profile');
     const accounts = Object.values(config.accounts).filter((entry) => entry.profile === profile);
     const allowed = new Set([...settings.allow, ...accounts.map((entry) => httpsUrl(entry.loginUrl).origin)]);
-    const run = (args) => browser.run(profile, args);
+    const run = (args, input) => browser.run(profile, args, input);
     if (quarantined.has(profile) && action !== 'close' && action !== 'login') {
       throw new SafeError('Close the browser or retry the registered login.');
     }
@@ -319,5 +291,5 @@ export function makeController(config, vault, browser) {
     }
   }
 
-  return { handle, takeCredential };
+  return { handle };
 }

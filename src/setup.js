@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
+import { installedBuild } from './camoucat.js';
 import { SafeError, httpsUrl, localFile, readConfig, writeConfig } from './config.js';
 import { bundledBin, execute } from './process.js';
 import { openVault } from './vault.js';
@@ -9,7 +10,6 @@ import { stopWorker } from './worker-client.js';
 
 const options = {
   server: { type: 'string' },
-  chromium: { type: 'string' },
   ca: { type: 'string' },
   'mask-identities': { type: 'boolean' },
   login: { type: 'boolean' },
@@ -22,11 +22,11 @@ function serverUrl(value) {
   return url.href.replace(/\/$/, '');
 }
 
-async function checkedPath(value, useDefault, mode) {
-  if (value === useDefault) return undefined;
+async function certificate(value) {
+  if (value === 'none') return undefined;
   const path = localFile(value);
   try {
-    await access(path, mode);
+    await access(path, constants.R_OK);
     if (!(await stat(path)).isFile()) throw new SafeError('Use a file, not a directory.');
   } catch (error) {
     if (error instanceof SafeError) throw error;
@@ -65,22 +65,17 @@ async function promptSetup(values, previous) {
     }
   }
 
-  const chrome = (value) => checkedPath(value, 'auto', constants.X_OK);
-  const certificate = (value) => checkedPath(value, 'none', constants.R_OK);
   try {
     const server = values.server === undefined
       ? await prompt('Vaultwarden HTTPS URL', previous?.server, serverUrl)
       : serverUrl(values.server);
-    const chromium = values.chromium === undefined
-      ? await prompt('Chromium executable (absolute path or auto)', previous?.chromium ?? 'auto', chrome)
-      : await chrome(values.chromium);
     const ca = values.ca === undefined
       ? await prompt('Private CA certificate (absolute PEM path or none)', previous?.ca ?? 'none', certificate)
       : await certificate(values.ca);
     const maskIdentities = values['mask-identities'] ??
       await prompt('Mask account names, emails, and IDs in page output? (y/n)', previous?.maskIdentities ? 'y' : 'n', maskValue);
     return { ...previous, profiles: previous?.profiles ?? {}, accounts: previous?.accounts ?? {},
-      server, chromium, ca, maskIdentities };
+      server, ca, maskIdentities };
   } catch (error) {
     if (cancel.signal.aborted) throw new SafeError('Setup cancelled.');
     throw error;
@@ -92,7 +87,7 @@ async function promptSetup(values, previous) {
 export async function setup(args) {
   const { values } = parseArgs({ args, options, allowNegative: true });
   if (values.help) {
-    console.log('Usage: abww setup [--login] [--server <https-url>] [--chromium <path|auto>] ' +
+    console.log('Usage: abww setup [--login] [--server <https-url>] ' +
       '[--ca <pem|none>] [--mask-identities|--no-mask-identities]\n\n' +
       'Configure abww and authorize Vaultwarden in your terminal. --login signs in again.');
     return;
@@ -102,9 +97,9 @@ export async function setup(args) {
   }
   const previous = await readConfig({ optional: true });
   const config = await promptSetup(values, previous);
-  if (!config.chromium && (!previous || previous.chromium || values.chromium === 'auto')) {
-    console.error('Preparing the bundled Chromium runtime (Chrome for Testing)…');
-    await execute(await bundledBin('agent-browser'), ['install'], { human: true, timeout: 300_000 });
+  if (!await installedBuild()) {
+    console.error('Downloading the Camoucat browser (about 1.3 GB)…');
+    await execute(await bundledBin('camoucat'), ['fetch'], { human: true, timeout: 1_800_000 });
   }
 
   // Keep initial settings for a retry or a temporary worker; do not replace a working setup on failed auth.
